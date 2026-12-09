@@ -1,7 +1,9 @@
 import type { Connection, Era, Id, Tag, TimelineEvent } from '../core/model/types';
 import { attachInteraction } from '../render/interaction';
 import { TimelineRenderer } from '../render/timeline-renderer';
+import type { AxisMode } from '../render/warp';
 import { useCanvasRenderer } from './use-canvas-renderer';
+import type { ViewportReport } from './use-canvas-renderer';
 
 /**
  * The flat timeline.
@@ -29,7 +31,9 @@ export interface TimelineViewProps {
   revealRequest: number;
   /** Restores a bookmarked position (D24). Applied once, on mount. */
   initialViewport?: { centre: number; span: number };
-  onViewportChange?: (viewport: { centre: number; span: number }) => void;
+  onViewportChange?: (viewport: ViewportReport) => void;
+  /** Linear time, or log time anchored at now. */
+  axis?: AxisMode;
 }
 
 export function TimelineView(props: TimelineViewProps) {

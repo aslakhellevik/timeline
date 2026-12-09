@@ -15,6 +15,7 @@ import type { Selection, Target, TimelineData } from '../render/timeline-rendere
 import { animateViewport } from '../render/viewport-animation';
 import { fitTo, frameBounds } from '../render/viewport';
 import type { TimeBounds } from '../render/viewport';
+import type { AxisMode } from '../render/warp';
 
 /**
  * Mounts a timeline canvas and gets out of its way.
@@ -36,6 +37,15 @@ export interface TimeCanvas {
   getExtent(): { start: Days; end: Days } | null;
   getFrame(): { start: Days; end: Days };
   revealTime(from: Days, to: Days): Viewport | null;
+  /**
+   * The axis. A renderer's viewport and frame are in *its* axis units, which
+   * are days on a linear axis and warped days on a log one (`render/warp.ts`);
+   * these two convert, so everything this hook says to the rest of the app is
+   * in real time.
+   */
+  setAxis(mode: AxisMode): void;
+  toAxis(t: Days): number;
+  toReal(u: number): Days;
   draw(ctx: CanvasRenderingContext2D, size: CanvasSize): boolean;
 }
 
@@ -71,7 +81,17 @@ export interface CanvasRendererOptions<R extends TimeCanvas> {
   revealRequest: number;
   /** Restores a bookmarked position (D24). Applied once, on mount. */
   initialViewport?: { centre: number; span: number } | undefined;
-  onViewportChange?: ((viewport: { centre: number; span: number }) => void) | undefined;
+  onViewportChange?: ((viewport: ViewportReport) => void) | undefined;
+  /** Linear time, or log time anchored at now. Defaults to linear. */
+  axis?: AxisMode | undefined;
+}
+
+/** Where the view is, in real time whatever the axis. */
+export interface ViewportReport {
+  centre: number;
+  span: number;
+  /** The real-time ends of the middle half of the canvas: where "here" is. */
+  middle: { from: number; to: number };
 }
 
 export interface CanvasRefs {
@@ -97,6 +117,7 @@ export function useCanvasRenderer<R extends TimeCanvas>({
   revealRequest,
   initialViewport,
   onViewportChange,
+  axis = 'linear',
 }: CanvasRendererOptions<R>): CanvasRefs {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
@@ -116,6 +137,8 @@ export function useCanvasRenderer<R extends TimeCanvas>({
   selectEraRef.current = onSelectEra;
   const eventsRef = useRef(events);
   eventsRef.current = events;
+  const axisRef = useRef(axis);
+  axisRef.current = axis;
   const createRef = useRef(create);
   const attachRef = useRef(attachGestures);
   const initialRef = useRef(initialViewport);
@@ -130,9 +153,16 @@ export function useCanvasRenderer<R extends TimeCanvas>({
     const renderer = rendererRef.current;
     if (!renderer) return;
     const viewport = renderer.getViewport();
+    const start = renderer.toReal(viewport.start);
+    const end = renderer.toReal(viewport.end);
+    const quarter = (viewport.end - viewport.start) / 4;
     reportRef.current?.({
-      centre: (viewport.start + viewport.end) / 2,
-      span: viewport.end - viewport.start,
+      centre: (start + end) / 2,
+      span: end - start,
+      middle: {
+        from: renderer.toReal(viewport.start + quarter),
+        to: renderer.toReal(viewport.end - quarter),
+      },
     });
   }, []);
 
@@ -155,6 +185,8 @@ export function useCanvasRenderer<R extends TimeCanvas>({
 
     const renderer = createRef.current();
     rendererRef.current = renderer;
+    // Before the data, so it is warped once rather than twice.
+    renderer.setAxis(axisRef.current);
     renderer.setData({ events, connections, tags, eras, calibration: allEvents });
 
     const host = new CanvasHost(canvas, (ctx, size) => renderer.draw(ctx, size));
@@ -173,8 +205,8 @@ export function useCanvasRenderer<R extends TimeCanvas>({
     renderer.setViewport(
       restored
         ? fitTo(
-            restored.centre - restored.span / 2,
-            restored.centre + restored.span / 2,
+            renderer.toAxis(restored.centre - restored.span / 2),
+            renderer.toAxis(restored.centre + restored.span / 2),
             width,
             boundsRef.current,
             0,
@@ -293,6 +325,26 @@ export function useCanvasRenderer<R extends TimeCanvas>({
     }
     host.requestDraw();
   }, [events, connections, tags, eras, allEvents]);
+
+  /**
+   * A change of axis keeps the same stretch of real time on screen — the
+   * renderer sees to that — and only the pan bounds, which are in axis units,
+   * have to be taken again.
+   */
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    const host = hostRef.current;
+    if (!renderer || !host) return;
+    stopRef.current?.();
+    stopRef.current = null;
+    renderer.setAxis(axis);
+    boundsRef.current = frameBounds(renderer.getFrame());
+    const viewport = renderer.getViewport();
+    const width = host.getSize().width || viewport.width;
+    renderer.setViewport(fitTo(viewport.start, viewport.end, width, boundsRef.current, 0));
+    host.requestDraw();
+    report();
+  }, [axis, report]);
 
   useEffect(() => {
     rendererRef.current?.setSelection({

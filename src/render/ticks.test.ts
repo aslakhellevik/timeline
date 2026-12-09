@@ -156,3 +156,25 @@ describe('narrow canvases', () => {
     }
   });
 });
+
+describe('deep time', () => {
+  it('names very old years in millions and billions', () => {
+    expect(formatYear(1 - 999_999)).toBe('999999 BC');
+    expect(formatYear(1 - 66_000_000)).toBe('66 million BC');
+    expect(formatYear(1 - 2_500_000)).toBe('2.5 million BC');
+    expect(formatYear(1 - 13_800_000_000)).toBe('13.8 billion BC');
+  });
+
+  it('keeps a readable number of ticks from the Big Bang to now', () => {
+    for (const from of [-13_800_000_000, -66_000_000, -2_000_000]) {
+      const vp = view(from, 2026);
+      const ticks = generateTicks(vp);
+      expect(ticks.length).toBeGreaterThanOrEqual(2);
+      expect(ticks.length).toBeLessThanOrEqual(40);
+      for (const tick of ticks) {
+        expect(tick.t).toBeGreaterThanOrEqual(vp.start);
+        expect(tick.t).toBeLessThanOrEqual(vp.end);
+      }
+    }
+  });
+});

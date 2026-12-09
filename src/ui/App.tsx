@@ -18,6 +18,8 @@ import { FirstRun } from './FirstRun';
 import { HelpOverlay } from './HelpOverlay';
 import { QuickAdd } from './QuickAdd';
 import { TimelineView } from './TimelineView';
+import { DEEP_SPAN } from '../render/warp';
+import type { AxisMode } from '../render/warp';
 import { plural } from './controls';
 import { onUpdateReady } from './service-worker';
 import { useOnEscape } from './use-escape';
@@ -76,7 +78,17 @@ export function App() {
    * rewrote the hash *without* `c` and `s`, destroying the bookmark that had just
    * been used to restore the view. Bookmarkable periods are the whole of D24.
    */
-  const viewportRef = useRef<{ centre: number; span: number } | null>(
+  /**
+   * The axis the reader asked for, or null for "whichever suits the data": log
+   * time once the timeline reaches into deep time, where a linear axis would
+   * show all of recorded history as less than a pixel.
+   */
+  const [axisChoice, setAxisChoice] = useState<AxisMode | null>(initial.axis ?? null);
+  const viewportRef = useRef<{
+    centre: number;
+    span: number;
+    middle?: { from: number; to: number };
+  } | null>(
     initial.centre !== undefined && initial.span !== undefined
       ? { centre: initial.centre, span: initial.span }
       : null,
@@ -148,6 +160,7 @@ export function App() {
    * "the 1840s, art history only" is supposed to be a link (D24).
    */
   const viewRef = useRef<View>(view);
+  const axisRef = useRef<AxisMode | null>(axisChoice);
   const hashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const scheduleHashWrite = useCallback(() => {
@@ -155,8 +168,10 @@ export function App() {
     hashTimer.current = setTimeout(() => {
       hashTimer.current = null;
       const { selectedId: id, filter: current } = useTimeline.getState();
+      const at = viewportRef.current;
       const state: UrlState = {
-        ...(viewportRef.current ?? {}),
+        ...(at ? { centre: at.centre, span: at.span } : {}),
+        ...(axisRef.current ? { axis: axisRef.current } : {}),
         ...(id ? { selectedId: id } : {}),
         ...(current.tags.length > 0 ? { tags: [...current.tags] } : {}),
         view: viewRef.current,
@@ -167,6 +182,7 @@ export function App() {
 
   useEffect(() => {
     viewRef.current = view;
+    axisRef.current = axisChoice;
     scheduleHashWrite();
     return () => {
       if (hashTimer.current !== null) {
@@ -174,10 +190,10 @@ export function App() {
         hashTimer.current = null;
       }
     };
-  }, [selectedId, filter.tags, view, scheduleHashWrite]);
+  }, [selectedId, filter.tags, view, axisChoice, scheduleHashWrite]);
 
   const onViewportChange = useCallback(
-    (viewport: { centre: number; span: number }) => {
+    (viewport: { centre: number; span: number; middle?: { from: number; to: number } }) => {
       viewportRef.current = viewport;
       scheduleHashWrite();
     },
@@ -207,6 +223,16 @@ export function App() {
    */
   const addEraHere = useCallback(() => {
     const viewport = viewportRef.current;
+    // The middle half of the *canvas*, which on a log axis is not the middle
+    // half of the time it shows.
+    if (viewport?.middle) {
+      addEra({
+        name: 'new era',
+        when: interval(viewport.middle.from, viewport.middle.to),
+        kind: 'personal',
+      });
+      return;
+    }
     const extent = viewport
       ? { centre: viewport.centre, span: viewport.span }
       : spanOf(timeline.events);
@@ -328,6 +354,7 @@ export function App() {
    * the hash, so a fresh load still honours the bookmark.
    */
   const startViewport = viewportRef.current;
+  const axis: AxisMode = axisChoice ?? (reachesDeepTime(timeline.events) ? 'log' : 'linear');
 
   if (status === 'loading') {
     return <Centred>{demo ? 'opening the demo timeline…' : 'opening your timeline…'}</Centred>;
@@ -380,6 +407,22 @@ export function App() {
           capture left the placeholder truncating mid-grammar, at `#europe #`,
           and capture is the surface the whole app is built around.
         */}
+        {view === 'timeline' && (
+          <button
+            onClick={() => setAxisChoice(axis === 'log' ? 'linear' : 'log')}
+            aria-pressed={axis === 'log'}
+            title={
+              axis === 'log'
+                ? 'log time: the recent past is spread out and deep time compressed — press for linear time'
+                : 'linear time — press for log time, which makes room for deep time'
+            }
+            className={`inline-flex min-h-11 shrink-0 items-center rounded px-2 text-xs sm:min-h-0 sm:py-1 ${
+              axis === 'log' ? 'bg-line text-paper' : 'text-paper-dim hover:text-paper'
+            }`}
+          >
+            log
+          </button>
+        )}
         <ViewNav view={view} onChange={setView} className="hidden sm:flex" />
         <button
           onClick={() => setHelpOpen(true)}
@@ -442,6 +485,7 @@ export function App() {
               revealRequest={revealRequest}
               {...(startViewport ? { initialViewport: startViewport } : {})}
               onViewportChange={onViewportChange}
+              axis={axis}
             />
           ) : (
             <EventList events={visible.events} onShowOnCanvas={showOnCanvas} />
@@ -579,6 +623,18 @@ function ViewNav({
       ))}
     </nav>
   );
+}
+
+/** Whether the corpus is wider than a linear axis can usefully show. */
+function reachesDeepTime(events: readonly TimelineEvent[]): boolean {
+  let min = Infinity;
+  let max = -Infinity;
+  for (const event of events) {
+    if (event.deleted_at) continue;
+    if (event.when.a < min) min = event.when.a;
+    if (event.when.d > max) max = event.when.d;
+  }
+  return max - min > DEEP_SPAN;
 }
 
 /** Centre and span of the whole corpus, for an era added before any panning. */

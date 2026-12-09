@@ -83,6 +83,7 @@ deferred — but the data model is shaped so that neither requires a migration.
 | D69 | ~~A map dot is coloured by **the coloured tag most of its events carry**, an uncoloured sub-region taking its parent's colour — not by the first tag of whichever event sorted first~~ — removed, see D70 |
 | D70 | The depth view, the map and the packs are removed (Oct 2026): one canvas, the flat timeline, plus the list. The product is the mass, the connections and the eras; everything else was weight. Schema 3 drops packs: a schema-2 export or database opens with every pack record kept as the user's own (`pack` stripped, provenance `import`) |
 | D71 | An empty timeline **says what to do** — type an event, or look at the demo — in DOM over the canvas, since half of it is a link; chrome with nothing to act on yet (an unused-tag filter row, a backup warning over no events) stays out of sight until there is |
+| D72 | **Deep time** (Dec 2026): the parser reads "66 million years ago", "4.5 Ga" and seven-digit-and-longer BC years as fuzzy specs as vague as their last written digit, keeping the authored text; and the timeline has a **log-time axis anchored at now**, the default once the corpus spans more than 50,000 years. The axis is built by warping time on its way into the renderer (`render/warp.ts`), not by teaching every consumer a non-linear scale — see §2.4 |
 
 Conventions, settled and not worth further discussion:
 
@@ -236,6 +237,30 @@ Linear time, continuous zoom, with the scale exposed as a swappable function
   point of the far view.
 
 Default zoom-out limit: −4000 to present, configurable.
+
+**The log axis, as built (D72).** Deep time arrived, and with it the log axis: on a linear axis
+from the Big Bang, recorded history is narrower than a pixel. It is not a second `Scale`. A
+non-linear scale has to be understood by everything that turns days into pixels or back — the
+density estimator, pan and zoom, the arcs, the lanes, the reveal, the pan bounds — which is the
+rewrite this section set out to avoid. Instead **time is warped on its way in**:
+
+    u = now − τ · ln(1 + (now − t) / τ)        τ = 100 years, mirrored for the future
+
+The renderer is handed warped specs and a warped viewport and stays exactly as linear as it
+was; only the tick labels and the hover readout map back to calendar dates. The slope is 1 at
+`now`, so near the present a warped day is a day and every constant tuned for the linear view
+keeps its meaning. The whole age of the universe comes to about 1,900 warped years.
+
+- What the rest of the app sees is always real time: the canvas hook converts at its boundary,
+  so the URL's `c` and `s`, the reveal, and "+ era" are in days on either axis. The axis itself
+  is `x=log` / `x=linear` in the hash when the reader chose one, and otherwise follows the data.
+- Ticks are the same round calendar years as on the linear axis, chosen coarsest-first with
+  powers of ten preferred, each rung contributing only where its neighbours are far enough apart.
+- Known limit: the one-day zoom floor is one *warped* day, which 66 million years back is
+  about two thousand real years. Finer than that, switch to the linear axis.
+- Deep-time dates are stored as `century`-granularity fuzzy specs. A coarser granularity would
+  be more honest and was not added: the authored text is what is shown, and `sigma` carries
+  the vagueness the estimator needs.
 
 ---
 

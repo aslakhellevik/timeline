@@ -43,8 +43,10 @@ import { MassTransition, clamp01 } from './mass-transition';
 import { linearScale } from './scale';
 import { pickSpan, spanBar, spanWidth } from './span-bar';
 import type { SpanBar } from './span-bar';
-import { generateTicks } from './ticks';
+import { generateLogTicks, generateTicks } from './ticks';
 import { formatYear } from './ticks';
+import { IDENTITY_WARP, logWarp, warpSpec } from './warp';
+import type { AxisMode, Warp } from './warp';
 import { LABEL_FONT, LABEL_WIDTH, fitText, formatMoment } from './text';
 import { composite, inkOn, mix, withAlpha } from './colour';
 import type { CanvasSize } from './canvas-host';
@@ -241,6 +243,18 @@ export interface TimelineData {
 
 export class TimelineRenderer {
   private theme: TimelineTheme;
+  /**
+   * How time reaches the axis (`warp.ts`). Everything below this line — marks,
+   * specs, eras, the viewport, the frame — is in *warped* time, and is linear in
+   * it; only tick labels and the hover readout map back.
+   */
+  private warp: Warp = IDENTITY_WARP;
+  /** The data as it was handed over, kept so a change of axis can re-warp it. */
+  private raw: TimelineData | null = null;
+  private rawCalibration: readonly TimelineEvent[] | null = null;
+  /** The caller's own records, by id: what hit-testing hands back. */
+  private realEvents: Map<Id, TimelineEvent> = new Map();
+  private realEras: Map<Id, Era> = new Map();
   private events: readonly TimelineEvent[] = [];
   private marks: Mark[] = [];
   private viewport: Viewport = { start: 0, end: 1, width: 1 };
@@ -320,9 +334,70 @@ export class TimelineRenderer {
   }
 
   setData(data: TimelineData): void {
+    const calibration = data.calibration ?? data.events;
+    // Compared on the caller's array, not on a warped copy of it, which would
+    // be a new array every time and recalibrate on every filter change.
+    const recalibrate = calibration !== this.rawCalibration;
+    this.raw = data;
+    this.rawCalibration = calibration;
+    this.realEvents = new Map(data.events.map((event) => [event.id, event]));
+    this.realEras = new Map((data.eras ?? []).map((era) => [era.id, era]));
+    this.ingest(this.warped(data), recalibrate);
+  }
+
+  /** Which axis is drawn: linear time, or log time anchored at now. */
+  getAxis(): AxisMode {
+    return this.warp.mode;
+  }
+
+  /**
+   * Switches the axis, keeping the same stretch of real time on screen.
+   *
+   * `now` is fixed for as long as the axis stands, so the picture does not
+   * creep while it is being looked at.
+   */
+  setAxis(mode: AxisMode, now: Days = Date.now() / 86_400_000): void {
+    if (mode === this.warp.mode) return;
+    const { start, end, width } = this.viewport;
+    const from = this.warp.from(start);
+    const to = this.warp.from(end);
+    this.warp = mode === 'log' ? logWarp(now) : IDENTITY_WARP;
+    if (this.raw) this.ingest(this.warped(this.raw), true);
+    else this.frame = this.computeFrame();
+    this.viewport = { start: this.warp.to(from), end: this.warp.to(to), width };
+  }
+
+  /** Real time to this renderer's axis: for viewports made from dates. */
+  toAxis(t: Days): number {
+    return this.warp.to(t);
+  }
+
+  /** This renderer's axis back to real time: for reporting where the view is. */
+  toReal(u: number): Days {
+    return this.warp.from(u);
+  }
+
+  private warped(data: TimelineData): TimelineData {
+    const warp = this.warp;
+    if (warp.mode === 'linear') return data;
+    const move = <T extends { when: TimeSpec }>(record: T): T => ({
+      ...record,
+      when: warpSpec(record.when, warp),
+    });
+    const events = data.events.map(move);
+    const out: TimelineData = { ...data, events };
+    if (data.eras) out.eras = data.eras.map(move);
+    // The same array when the caller passed the same array, so the two stay one
+    // corpus rather than becoming two that happen to be equal.
+    if (data.calibration) {
+      out.calibration = data.calibration === data.events ? events : data.calibration.map(move);
+    }
+    return out;
+  }
+
+  private ingest(data: TimelineData, recalibrate: boolean): void {
     const { events, connections = [], tags = [], eras = [] } = data;
     const calibration = data.calibration ?? events;
-    const recalibrate = calibration !== this.calibrationEvents;
 
     this.events = events;
     // The documented sort key, `b → a → title → id` (§1): fully deterministic,
@@ -400,7 +475,9 @@ export class TimelineRenderer {
     // checked first and cheaply.
     if (y >= this.laneTop) {
       const bar = hitTestLanes(this.lanes, x, y, this.laneTop, LANE_HEIGHT);
-      return bar ? { kind: 'era', id: bar.era.id, era: bar.era } : null;
+      return bar
+        ? { kind: 'era', id: bar.era.id, era: this.realEras.get(bar.era.id) ?? bar.era }
+        : null;
     }
 
     const event = this.eventAt(x, y);
@@ -426,7 +503,8 @@ export class TimelineRenderer {
     // Generous above the marks and below the axis: the tick is 14px tall and
     // aiming at a hairline is not a reasonable thing to ask of anyone.
     if (y < this.baselineY - MARK_HEIGHT - 8 || y > this.baselineY + 10) return null;
-    return pickSpan(this.markLayout, x, MARK_TOLERANCE)?.event ?? null;
+    const drawn = pickSpan(this.markLayout, x, MARK_TOLERANCE)?.event;
+    return drawn ? (this.realEvents.get(drawn.id) ?? drawn) : null;
   }
 
   getViewport(): Viewport {
@@ -476,7 +554,12 @@ export class TimelineRenderer {
    * owns only the animation to the answer.
    */
   revealTime(from: Days, to: Days): Viewport | null {
-    return revealWindow(this.viewport, from, to, frameBounds(this.frame));
+    return revealWindow(
+      this.viewport,
+      this.warp.to(from),
+      this.warp.to(to),
+      frameBounds(this.frame),
+    );
   }
 
   /** Recomputed on a data change only: every frame reads it to scale the mass. */
@@ -491,7 +574,10 @@ export class TimelineRenderer {
       if (era.when.d > max) max = era.when.d;
     }
 
-    if (!(min < max)) return DEFAULT_FRAME();
+    if (!(min < max)) {
+      const fallback = DEFAULT_FRAME();
+      return { start: this.warp.to(fallback.start), end: this.warp.to(fallback.end) };
+    }
     return { start: min, end: max };
   }
 
@@ -579,7 +665,8 @@ export class TimelineRenderer {
     this.baselineY = baselineY;
     this.laneTop = baselineY + AXIS_HEIGHT;
 
-    const ticks = generateTicks(vp);
+    const ticks =
+      this.warp.mode === 'log' ? generateLogTicks(vp, this.warp) : generateTicks(vp);
     this.drawGrid(ctx, ticks, massTop, baselineY);
 
     const now = performance.now();
@@ -1412,10 +1499,10 @@ export class TimelineRenderer {
     const extent = this.getExtent();
     if (!extent) return null;
     if (vp.start > extent.end) {
-      return `nothing here — the timeline ends in ${formatYear(toGregorian(extent.end).year)}`;
+      return `nothing here — the timeline ends in ${formatYear(toGregorian(this.warp.from(extent.end)).year)}`;
     }
     if (vp.end < extent.start) {
-      const first = formatYear(toGregorian(extent.start).year);
+      const first = formatYear(toGregorian(this.warp.from(extent.start)).year);
       return `nothing here — the timeline begins in ${first}`;
     }
     return null;
@@ -1441,7 +1528,18 @@ export class TimelineRenderer {
     ctx.stroke();
     ctx.globalAlpha = 1;
 
-    const label = formatMoment(linearScale.toTime(this.hoverX, vp), vp.end - vp.start);
+    // How much real time the canvas would span if all of it ran at the rate
+    // under the cursor: what the precision of the readout should follow.
+    const at = this.warp.from(linearScale.toTime(this.hoverX, vp));
+    const spanHere = (vp.end - vp.start) / this.warp.rate(at);
+    // No finer than a pixel is worth: "449040 BC" under a cursor that covers
+    // two thousand years is a precision the picture does not have.
+    const yearsPerPixel = spanHere / vp.width / 365.2425;
+    const grain = yearsPerPixel > 1 ? 10 ** Math.floor(Math.log10(yearsPerPixel)) : 0;
+    const label =
+      grain > 0
+        ? formatYear(roundYear(toGregorian(at).year, grain))
+        : formatMoment(at, spanHere);
     ctx.font = LABEL_FONT;
     const textWidth = ctx.measureText(label).width;
     const boxWidth = textWidth + 14;
@@ -1470,6 +1568,15 @@ export class TimelineRenderer {
  * a canvas, and pulling `renderMarkdown` in here to then strip its tags would be
  * both slower and a worse answer.
  */
+/**
+ * An astronomical year rounded to `grain` in the numbering the reader sees, so
+ * that 449,040 BC at a grain of a thousand is 449,000 BC and not 449,001.
+ */
+function roundYear(year: number, grain: number): number {
+  if (year > 0) return Math.max(1, Math.round(year / grain) * grain);
+  return 1 - Math.max(1, Math.round((1 - year) / grain) * grain);
+}
+
 function firstLine(note: string): string {
   for (const line of note.split('\n')) {
     const plain = line.replace(/^[\s>#*+-]+/, '').replace(/[*_`]/g, '').trim();
