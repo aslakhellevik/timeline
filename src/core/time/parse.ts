@@ -268,7 +268,98 @@ function wrap(name: string, core: string): string {
   return `(?:(?<${name}_circa>${CIRCA})\\s*)?(?:${core})(?:\\s*(?<${name}_q>\\?))?`;
 }
 
+/**
+ * Years-ago units. The long words need a tail ("years ago", "BC") to be a date at
+ * all; the geologists' abbreviations already mean "ago" on their own.
+ */
+const DEEP_UNITS: Record<string, number> = {
+  thousand: 1e3,
+  million: 1e6,
+  billion: 1e9,
+  kya: 1e3,
+  mya: 1e6,
+  bya: 1e9,
+  ka: 1e3,
+  ma: 1e6,
+  ga: 1e9,
+};
+
+/** "Years ago" counts back from here; at these magnitudes the choice is invisible. */
+const DEEP_PRESENT = 2000;
+
+/**
+ * A deep-time claim, `years` before `anchor` (an astronomical year), known to
+ * within `unit` — the place value of its last written digit. "66 million years
+ * ago" is somewhere in a million-year band, "13.8 billion" in a hundred-million
+ * one, and the spec says so instead of pretending to a year. The authored text is
+ * always kept: nobody wants to read "66,000,001 BC".
+ */
+function deepSpec(
+  years: number,
+  unit: number,
+  anchor: number,
+  circa: string | undefined,
+  raw: string,
+): TimeSpec {
+  const centre = fromGregorian(Math.round(anchor - years));
+  const reach = (circa === undefined ? 0.5 : 1) * unit * DAYS_PER_YEAR;
+  return withText(
+    fuzzy(centre - reach, centre - reach / 2, centre + reach / 2, centre + reach, {
+      granularity: 'century',
+    }),
+    raw,
+  );
+}
+
 const PATTERNS: Pattern[] = [
+  // "66 million years ago", "13.8 billion years ago", "2.5 million BC", "66 mya", "4.5 Ga"
+  {
+    name: 'deep',
+    core: String.raw`(?<deep_num>\d{1,4}(?:[.,]\d{1,3})?)\s*(?<deep_unit>thousand|million|billion|kya|mya|bya|ka|ma|ga)(?:\s+(?:(?<deep_ago>years?\s+ago)|(?:years?\s+)?(?<deep_era>${ERA})))?`,
+    build(g, matched, mode) {
+      const digits = g.deep_num?.replace(',', '.');
+      const unitWord = g.deep_unit?.toLowerCase();
+      const scale = unitWord === undefined ? undefined : DEEP_UNITS[unitWord];
+      if (digits === undefined || unitWord === undefined || scale === undefined) {
+        return unreadable(matched);
+      }
+      const era = g.deep_era;
+      const tailed = g.deep_ago !== undefined || era !== undefined;
+      const longWord = unitWord.length > 3;
+      // "5 million" alone is a quantity, and in a sentence so is "12 ka" or "3 ga".
+      if (longWord && !tailed) return { error: 'not clearly a date' };
+      if (mode === 'extract' && !tailed && !/^[kmb]ya$/.test(unitWord)) {
+        return { error: 'not clearly a date' };
+      }
+      if (era !== undefined && !eraIsBc(era)) return unreadable(matched);
+      const value = Number.parseFloat(digits);
+      if (!Number.isFinite(value) || value <= 0) return unreadable(matched);
+      const decimals = digits.includes('.') ? digits.length - digits.indexOf('.') - 1 : 0;
+      const anchor = era !== undefined ? 1 : DEEP_PRESENT;
+      return {
+        spec: deepSpec(value * scale, scale / 10 ** decimals, anchor, g.deep_circa ?? g.deep_q, matched),
+      };
+    },
+  },
+
+  // "7000000 BC": a year too long for the ordinary patterns, written out in full.
+  {
+    name: 'deepyear',
+    core: String.raw`(?<deepyear_year>\d{7,11})\s*(?<deepyear_era>${ERA})`,
+    build(g, matched) {
+      const digits = g.deepyear_year;
+      const era = g.deepyear_era;
+      if (digits === undefined || era === undefined || !eraIsBc(era)) return unreadable(matched);
+      const years = Number.parseInt(digits, 10);
+      if (!Number.isFinite(years) || years < 1) return unreadable(matched);
+      // Trailing zeros are rounding, so they set how precisely the year is known.
+      const zeros = digits.length - digits.replace(/0+$/, '').length;
+      return {
+        spec: deepSpec(years, 10 ** zeros, 1, g.deepyear_circa ?? g.deepyear_q, matched),
+      };
+    },
+  },
+
   // "3rd century BC", "early 3rd century BC", "mid-12th century"
   {
     name: 'cent',

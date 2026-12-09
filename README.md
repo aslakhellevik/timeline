@@ -115,7 +115,7 @@ Not in v1. The data model is built so that none of these need a migration.
 
 ## Decisions
 
-The summary; the rationale and the full log (D1–D71) are in [docs/design.md](docs/design.md#1-decision-log).
+The summary; the rationale and the full log (D1–D72) are in [docs/design.md](docs/design.md#1-decision-log).
 
 | Question | Decision |
 |---|---|

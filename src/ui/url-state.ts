@@ -17,6 +17,11 @@ export interface UrlState {
   selectedId?: string;
   tags?: string[];
   view?: 'timeline' | 'list';
+  /**
+   * The axis, when the reader chose one. Absent means "whichever suits the
+   * data" — log time once the timeline reaches into deep time, linear before.
+   */
+  axis?: 'linear' | 'log';
 }
 
 export function encodeUrlState(state: UrlState): string {
@@ -27,6 +32,7 @@ export function encodeUrlState(state: UrlState): string {
   if (state.selectedId) parts.set('e', state.selectedId);
   if (state.tags && state.tags.length > 0) parts.set('tags', state.tags.join(','));
   if (state.view && state.view !== 'timeline') parts.set('v', state.view);
+  if (state.axis) parts.set('x', state.axis);
   const encoded = parts.toString();
   return encoded.length > 0 ? `#${encoded}` : '';
 }
@@ -55,6 +61,9 @@ export function decodeUrlState(hash: string): UrlState {
   // Anything else — including `depth` and `map`, from links made before those
   // views were removed (D70) — opens the timeline.
   if (view === 'list') state.view = view;
+
+  const axis = parts.get('x');
+  if (axis === 'linear' || axis === 'log') state.axis = axis;
 
   return state;
 }

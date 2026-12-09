@@ -31,6 +31,8 @@ export interface Tick {
  */
 const YEAR_STEPS = [
   1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2000, 2500, 5000, 10_000, 25_000, 50_000, 100_000,
+  // Deep time: the same 1 / 2.5 / 5 ladder, up to a window that holds the universe.
+  250_000, 500_000, 1e6, 2.5e6, 5e6, 1e7, 2.5e7, 5e7, 1e8, 2.5e8, 5e8, 1e9, 2.5e9, 5e9,
 ] as const;
 
 const MONTH_STEPS = [1, 3, 6] as const;
@@ -56,7 +58,17 @@ const MONTHS = [
  * year 0 is ever shown.
  */
 export function formatYear(year: number): string {
-  return year > 0 ? String(year) : `${1 - year} BC`;
+  if (year > 0) return String(year);
+  const bc = 1 - year;
+  // Past a million the digits stop being readable: "66 million BC", "4.5 billion BC".
+  if (bc >= 1e9) return `${trimmed(bc / 1e9)} billion BC`;
+  if (bc >= 1e6) return `${trimmed(bc / 1e6)} million BC`;
+  return `${bc} BC`;
+}
+
+/** Up to three decimals, without trailing zeros: 2.5, 66, 13.8. */
+function trimmed(n: number): string {
+  return String(Math.round(n * 1000) / 1000);
 }
 
 function pickStep<T extends number>(steps: readonly T[], wanted: number): T {
@@ -200,4 +212,63 @@ function dayTicks(vp: Viewport, step: number): Tick[] {
     day = next.day;
   }
   return ticks;
+}
+
+/**
+ * Ticks for the log-time axis (§2.4, `warp.ts`).
+ *
+ * `vp` is in warped time, so no single step fits it: a step that reads well
+ * across the last century is a solid wall across the Pleistocene. Every rung of
+ * the ladder is therefore tried, coarsest first, and each contributes ticks only
+ * over the stretch — always the recent end — where its neighbours stand far
+ * enough apart to be told from one another. A finer rung then fills in whatever
+ * room the coarser ones left.
+ *
+ * The labels are the same round calendar years as on the linear axis, which is
+ * the point: "10000 BC" means the same thing in both views.
+ */
+export function generateLogTicks(
+  vp: Viewport,
+  warp: { to(t: number): number; from(u: number): number },
+  minSpacingPx = tickSpacingFor(vp.width),
+): Tick[] {
+  const span = vp.end - vp.start;
+  if (!(span > 0) || !(vp.width > 0)) return [];
+
+  const pxOf = (t: number) => ((warp.to(t) - vp.start) / span) * vp.width;
+  // Displayed years on one signed line: q > 0 is AD q, q < 0 is −q BC. There is
+  // no q = 0, which is what keeps a tick off "1 BC" when stepping by thousands.
+  const astronomical = (q: number) => (q > 0 ? q : q + 1);
+  const lineOf = (year: number) => (year > 0 ? year : year - 1);
+  const first = lineOf(toGregorian(warp.from(vp.start)).year);
+  const last = lineOf(toGregorian(warp.from(vp.end)).year);
+
+  const kept: { px: number; tick: Tick }[] = [];
+  const clear = (px: number) => kept.every((k) => Math.abs(k.px - px) >= minSpacingPx);
+
+  // Powers of ten first, so that where there is room for only one tick per
+  // decade of time it is "1 million BC" and not "2.5 million BC"; then the
+  // ordinary ladder fills in whatever room is left.
+  const decades = YEAR_STEPS.filter((step) => Number.isInteger(Math.log10(step))).reverse();
+  const ladder = [...decades, ...[...YEAR_STEPS].reverse()];
+  for (const step of ladder) {
+    let q = Math.floor(last / step) * step;
+    // Bounded: once two neighbours at this step have all but merged, everything
+    // further back is closer still. Whether a tick actually fits is the spacing
+    // check below, not this.
+    for (let n = 0; n < 400 && q >= first; n++, q -= step) {
+      if (q === 0) continue;
+      const year = astronomical(q);
+      const px = pxOf(fromGregorian(year, 1, 1));
+      const beyond = q - step === 0 ? q - 2 * step : q - step;
+      const gap = px - pxOf(fromGregorian(astronomical(beyond), 1, 1));
+      if (gap < 2) break;
+      if (px < 0 || px > vp.width || !clear(px)) continue;
+      const shown = Math.abs(q);
+      const round = shown === 10 ** Math.floor(Math.log10(shown)) || (q > 0 && shown % 1000 === 0);
+      kept.push({ px, tick: { t: warp.to(fromGregorian(year, 1, 1)), label: formatYear(year), major: round } });
+    }
+  }
+
+  return kept.map((k) => k.tick).sort((a, b) => a.t - b.t);
 }

@@ -22,7 +22,9 @@ export interface ZoomLimits {
 
 export const DEFAULT_ZOOM_LIMITS: ZoomLimits = {
   minSpan: DAY,
-  maxSpan: 8000 * YEAR,
+  // Wide enough to hold the Big Bang. The data's own extent is the real stop:
+  // `clamp` never opens the window wider than the bounds it is given.
+  maxSpan: 2e10 * YEAR,
 };
 
 /** Hard stops on where the window may sit, supplied by the app (§2.4). */

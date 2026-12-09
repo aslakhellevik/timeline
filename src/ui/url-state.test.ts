@@ -50,3 +50,12 @@ describe('url state', () => {
     expect(encodeUrlState({ centre: 1 / 3 })).toBe('#c=0.333');
   });
 });
+
+describe('axis in the url', () => {
+  it('round-trips a chosen axis and leaves an unchosen one out', () => {
+    expect(decodeUrlState(encodeUrlState({ axis: 'log' }))).toEqual({ axis: 'log' });
+    expect(decodeUrlState(encodeUrlState({ axis: 'linear' }))).toEqual({ axis: 'linear' });
+    expect(encodeUrlState({})).toBe('');
+    expect(decodeUrlState('#x=sideways')).toEqual({});
+  });
+});

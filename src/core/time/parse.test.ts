@@ -589,3 +589,61 @@ describe('inferred mode and granularity, end to end', () => {
     expect(sigma('1187')).toBeLessThan(sigma('1187 or 1189'));
   });
 });
+
+describe('deep time', () => {
+  const YEAR = 365.2425;
+  const yearsBefore2000 = (spec: TimeSpec): number =>
+    (fromGregorian(2000) - (spec.b + spec.c) / 2) / YEAR;
+
+  it.each([
+    ['66 million years ago', 66e6],
+    ['13.8 billion years ago', 13.8e9],
+    ['4,5 billion years ago', 4.5e9],
+    ['12 thousand years ago', 12e3],
+    ['66 mya', 66e6],
+    ['66 Ma', 66e6],
+    ['4.5 Ga', 4.5e9],
+    ['2.5 million BC', 2.5e6 + 1999],
+    ['7000000 BC', 7e6 + 1999],
+    ['c. 66000000 BC', 66e6 + 1999],
+  ])('%j sits about %d years back', (input, years) => {
+    const spec = parsed(input);
+    expect(spec.mode).toBe('fuzzy');
+    expect(yearsBefore2000(spec) / years).toBeCloseTo(1, 6);
+    // What was typed is what is shown: nobody wants "66,000,001 BC".
+    expect(spec.text).toBe(input);
+  });
+
+  it('is as vague as its last written digit', () => {
+    const width = (input: string): number => {
+      const spec = parsed(input);
+      return (spec.d - spec.a) / YEAR;
+    };
+    expect(width('66 million years ago')).toBeCloseTo(1e6, -2);
+    expect(width('13.8 billion years ago')).toBeCloseTo(1e8, -4);
+    expect(width('7000000 BC')).toBeCloseTo(1e6, -2);
+    expect(width('7250000 BC')).toBeCloseTo(1e4, 0);
+    expect(width('c. 66 million years ago')).toBeGreaterThan(width('66 million years ago'));
+  });
+
+  it('still reads six-digit years the ordinary way', () => {
+    const spec = parsed('130000 BC');
+    expect(spec.mode).toBe('instant');
+    expect(spec.granularity).toBe('year');
+  });
+
+  it('does not take a bare quantity for a date', () => {
+    expect(parseTime('5 million').ok).toBe(false);
+    expect(parseTime('7000000').ok).toBe(false);
+    expect(parseTime('66 million AD').ok).toBe(false);
+  });
+
+  it('finds a deep date in a title, but not a quantity', () => {
+    const found = extractTime('dinosaurs die out 66 million years ago');
+    expect(found.ok).toBe(true);
+    if (found.ok) expect('dinosaurs die out 66 million years ago'.slice(...found.consumed)).toBe('66 million years ago');
+    expect(extractTime('a city of 5 million people').ok).toBe(false);
+    expect(extractTime('the 12 ka problem').ok).toBe(false);
+    expect(extractTime('Chicxulub impact 66 mya').ok).toBe(true);
+  });
+});
